@@ -2,6 +2,7 @@
 #error "Py_LIMITED_API must be defined! We rely on it to ensure we attempt to use stable 3.x ABI"
 #endif
 #include <Python.h>
+#include <errno.h>
 #ifdef _LARGEFILE_SOURCE
 #undef _LARGEFILE_SOURCE
 #endif
@@ -190,10 +191,23 @@ static PyObject *patch(PyObject *self, PyObject *args) {
     switch (xd3_decode_input(&stream)) {
     case XD3_INPUT:
       continue;
-    case XD3_OUTPUT:
-      fwrite(stream.next_out, sizeof(uint8_t), stream.avail_out, ftarget);
+    case XD3_OUTPUT: {
+      size_t wrote = fwrite(stream.next_out, sizeof(uint8_t), stream.avail_out, ftarget);
+      if (wrote != stream.avail_out || ferror(ftarget)) {
+        int write_errno = errno;
+        Py_BLOCK_THREADS
+        if (write_errno) {
+          errno = write_errno;
+          PyErr_SetFromErrno(PyExc_OSError);
+        } else {
+          PyErr_SetString(PyExc_OSError, "failed to write xdelta3 output");
+        }
+        Py_UNBLOCK_THREADS
+        goto cleanup;
+      }
       xd3_consume_output(&stream);
       goto process;
+    }
     case XD3_GETSRCBLK: {
       for (int i = 0; i < cache_size; i++) {
         if (block_cache[i].blkno == src.getblkno) {
@@ -238,7 +252,8 @@ static PyObject *patch(PyObject *self, PyObject *args) {
 
   } while (input_read == BLOCK_SIZE);
   if (xd3_close_stream(&stream)) {
-    Py_BLOCK_THREADS PyErr_SetFromErrno(PyExc_AssertionError);
+    Py_BLOCK_THREADS PyErr_SetString(PyExc_RuntimeError,
+                                     stream.msg ? stream.msg : "xdelta3 close failed");
     Py_UNBLOCK_THREADS
   }
 
@@ -256,8 +271,22 @@ cleanup:
   if (fpatch)
     fclose(fpatch);
   if (ftarget) {
-    fflush(ftarget);
-    fclose(ftarget);
+    int flush_result = fflush(ftarget);
+    int flush_errno = errno;
+    int write_failed = flush_result != 0 || ferror(ftarget);
+    int close_result = fclose(ftarget);
+    if (close_result != 0) {
+      write_failed = 1;
+      flush_errno = errno;
+    }
+    if (write_failed && !PyErr_Occurred()) {
+      if (flush_errno) {
+        errno = flush_errno;
+        PyErr_SetFromErrno(PyExc_OSError);
+      } else {
+        PyErr_SetString(PyExc_OSError, "failed to write xdelta3 output");
+      }
+    }
   }
 
   if (PyErr_Occurred()) return NULL;

@@ -256,8 +256,11 @@ class Manager:
 
         diff = BaseDiff()
 
-        with open(os.path.join(constants.CONFIG_DIR, "exclude", self.game_id), "r") as f:
-            exclude_list = [line.strip().lower() for line in f if line.strip()]
+        try:
+            with open(os.path.join(constants.CONFIG_DIR, "exclude", self.game_id), "r") as f:
+                exclude_list = [line.strip().lower() for line in f if line.strip()]
+        except Exception:
+            exclude_list = []
 
         final_files = []
         for _i, file in enumerate(new):
