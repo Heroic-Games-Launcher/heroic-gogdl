@@ -8,6 +8,7 @@ the GOG API.
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import shutil
 import sys
@@ -79,10 +80,16 @@ def _manager(workdir: Path, diff, secure_links=None):
     return manager
 
 
-def _add_patch_tasks(manager: ExecutingManager, source: str) -> None:
+def _add_patch_tasks(
+    manager: ExecutingManager,
+    source: str,
+    target: str = 'patched.out',
+    checksum: str = 'dummyhash',
+) -> None:
+    manager.hash_map[target] = checksum
     manager.tasks.append(
         generic.FileTask(
-            'patched.out.tmp',
+            f'{target}.tmp',
             flags=TaskFlag.PATCH,
             old_file=source,
             patch_file='delta.bin',
@@ -90,9 +97,9 @@ def _add_patch_tasks(manager: ExecutingManager, source: str) -> None:
     )
     manager.tasks.append(
         generic.FileTask(
-            'patched.out',
+            target,
             flags=TaskFlag.RENAME_FILE | TaskFlag.DELETE_FILE,
-            old_file='patched.out.tmp',
+            old_file=f'{target}.tmp',
         )
     )
     manager.items_to_complete = len(manager.tasks)
@@ -119,6 +126,67 @@ def patch_success(workdir: Path) -> None:
     _prepare_workdir(workdir)
     manager = _manager(workdir, _base_diff())
     _add_patch_tasks(manager, 'source.bin')
+    _run(manager)
+
+
+def patch_ab_failure(workdir: Path) -> None:
+    _prepare_workdir(workdir)
+    manager = _manager(workdir, _base_diff())
+    _add_patch_tasks(manager, 'source.bin', 'a.out', 'ahash')
+    _add_patch_tasks(manager, 'other.bin', 'b.out', 'bhash')
+    _run(manager)
+
+
+def patch_ab_retry(workdir: Path) -> None:
+    _prepare_workdir(workdir)
+    target_size = len((FIXTURES / 'target.bin').read_bytes())
+    completed_a = v1.File(
+        {
+            'offset': 0,
+            'hash': 'ahash',
+            'url': '',
+            'path': 'a.out',
+            'size': target_size,
+        },
+        'test',
+    )
+    manager = _manager(workdir, _base_diff(new=[completed_a]))
+    assert not manager.tasks, 'completed A should be skipped through the resume file'
+    manager.hash_map['b.out'] = 'bhash'
+    _add_patch_tasks(manager, 'source.bin', 'b.out', 'bhash')
+    _run(manager)
+
+
+def sigterm(workdir: Path, pid_file: Path) -> None:
+    _prepare_workdir(workdir)
+    manager = _manager(workdir, _base_diff())
+    _add_patch_tasks(manager, 'source.bin', 'a.out', 'ahash')
+    # Keep the run alive after A finishes so the SIGTERM path is exercised.
+    manager.items_to_complete = len(manager.tasks) + 1
+
+    def report_pids() -> None:
+        deadline = time.time() + 10
+        while time.time() < deadline:
+            writer = manager.writer_worker
+            downloads = manager.download_workers
+            if (
+                writer is not None
+                and writer.pid
+                and downloads
+                and all(worker.pid for worker in downloads)
+            ):
+                pid_file.write_text(
+                    json.dumps(
+                        {
+                            'writer': writer.pid,
+                            'downloads': [worker.pid for worker in downloads],
+                        }
+                    )
+                )
+                return
+            time.sleep(0.02)
+
+    threading.Thread(target=report_pids, daemon=True).start()
     _run(manager)
 
 
@@ -169,6 +237,12 @@ def main() -> None:
         patch_failure(workdir)
     elif mode == 'patch-success':
         patch_success(workdir)
+    elif mode == 'patch-ab-failure':
+        patch_ab_failure(workdir)
+    elif mode == 'patch-ab-retry':
+        patch_ab_retry(workdir)
+    elif mode == 'sigterm':
+        sigterm(workdir, Path(sys.argv[3]))
     elif mode == 'download':
         download(workdir)
     elif mode == 'dead-writer':

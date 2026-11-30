@@ -50,6 +50,7 @@ class ExecutingManager:
 
         self.download_workers = []
         self.writer_worker = None
+        self.writer_results = None
         self.threads = []
 
         self.shm_cond = Condition()
@@ -497,7 +498,8 @@ class ExecutingManager:
                 time.sleep(1)
                 # A writer that dies without reporting (e.g. an uncaught exception) would otherwise leave us waiting forever
                 if not self.writer_worker.is_alive():
-                    self.logger.fatal("Writer process exited unexpectedly")
+                    if not self.fatal_error:
+                        self.logger.fatal("Writer process exited unexpectedly")
                     self.fatal_error = True
             if interrupted:
                 return True
@@ -539,16 +541,21 @@ class ExecutingManager:
             if self.writer_worker.exitcode is None:
                 self.logger.warning("Forcefully killing writer worker")
                 self.writer_worker.kill()
-                self.writer_worker.join()
+                self.writer_worker.join(timeout=5.0)
         self.writer_res_queue.put(task_executor.WriterTaskResult(True, generic.TerminateWorker()))
         self.writer_results.join(timeout=5.0)
         self.running = False
-            
+
         with self.task_cond:
             self.task_cond.notify()
 
         with self.shm_cond:
             self.shm_cond.notify()
+
+        # Stop idle download workers before joining them, otherwise each one
+        # burns the full join timeout and cancellation takes many seconds.
+        for _ in range(self.allowed_threads):
+            self.download_queue.put(generic.TerminateWorker())
 
         for t in self.threads:
             t.join(timeout=5.0)
@@ -605,6 +612,14 @@ class ExecutingManager:
             self.logger.warning("Forcefully terminating writer worker")
             self.writer_worker.terminate()
             self.writer_worker.join(timeout=5.0)
+
+        self.running = False
+        with self.task_cond:
+            self.task_cond.notify()
+
+        with self.shm_cond:
+            self.shm_cond.notify()
+
         # Nothing reads these anymore, unsent items must not block interpreter exit
         self.download_queue.cancel_join_thread()
         self.download_res_queue.cancel_join_thread()
@@ -623,13 +638,6 @@ class ExecutingManager:
             self.shared_memory.close()
             self.shared_memory.unlink()
             self.shared_memory = None
-
-        self.running = False
-        with self.task_cond:
-            self.task_cond.notify()
-
-        with self.shm_cond:
-            self.shm_cond.notify()
 
         self.manager.shutdown()
 

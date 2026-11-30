@@ -44,6 +44,7 @@ include = ["gogdl*"]
 
 [project.optional-dependencies]
 pyinstaller_build = ["pyinstaller"]
+test = ["pytest"]
 
 [[tool.setuptools.ext-modules]]
 name = "gogdl_xdelta3"
