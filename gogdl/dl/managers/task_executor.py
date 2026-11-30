@@ -535,6 +535,11 @@ class ExecutingManager:
         self.writer_worker.join(timeout=5.0)
         if self.writer_worker.exitcode is None:
             self.writer_worker.terminate()
+            self.writer_worker.join(timeout=5.0)
+            if self.writer_worker.exitcode is None:
+                self.logger.warning("Forcefully killing writer worker")
+                self.writer_worker.kill()
+                self.writer_worker.join()
         self.writer_res_queue.put(task_executor.WriterTaskResult(True, generic.TerminateWorker()))
         self.writer_results.join(timeout=5.0)
         self.running = False
@@ -599,9 +604,12 @@ class ExecutingManager:
         if self.writer_worker.is_alive():
             self.logger.warning("Forcefully terminating writer worker")
             self.writer_worker.terminate()
+            self.writer_worker.join(timeout=5.0)
         # Nothing reads these anymore, unsent items must not block interpreter exit
         self.download_queue.cancel_join_thread()
+        self.download_res_queue.cancel_join_thread()
         self.writer_queue.cancel_join_thread()
+        self.writer_res_queue.cancel_join_thread()
 
         self.writer_queue.close()
         self.writer_res_queue.close()
@@ -793,42 +801,47 @@ class ExecutingManager:
 
     def process_writer_task_results(self, shm_cond: Condition):
         self.logger.debug("Starting writer results collector")
-        while self.running:
-            try:
-                res: task_executor.WriterTaskResult = self.writer_res_queue.get(timeout=1)
+        try:
+            while self.running:
+                try:
+                    res: task_executor.WriterTaskResult = self.writer_res_queue.get(timeout=1)
 
-                if isinstance(res.task, generic.TerminateWorker):
-                    break
-                
-                # A file is complete once it is at its final path: renamed from .tmp, or closed after an in-place write
-                in_place = res.task.flags & generic.TaskFlag.CLOSE_FILE and not res.task.file_path.endswith(('.tmp', '.delta'))
-                if res.success and (in_place or res.task.flags & generic.TaskFlag.RENAME_FILE):
-                    checksum = self.hash_map.get(res.task.file_path.lower())
-                    if not checksum:
-                        self.logger.warning(f"No checksum for completed file, unable to push to resume file {res.task.file_path}")
-                    else:
-                        if res.task.flags & generic.TaskFlag.SUPPORT:
-                            support = "support"
+                    if isinstance(res.task, generic.TerminateWorker):
+                        break
+
+                    # A file is complete once it is at its final path: renamed from .tmp, or closed after an in-place write
+                    in_place = res.task.flags & generic.TaskFlag.CLOSE_FILE and not res.task.file_path.endswith(('.tmp', '.delta'))
+                    if res.success and (in_place or res.task.flags & generic.TaskFlag.RENAME_FILE):
+                        checksum = self.hash_map.get(res.task.file_path.lower())
+                        if not checksum:
+                            self.logger.warning(f"No checksum for completed file, unable to push to resume file {res.task.file_path}")
                         else:
-                            support = ""
+                            if res.task.flags & generic.TaskFlag.SUPPORT:
+                                support = "support"
+                            else:
+                                support = ""
 
-                        with open(self.resume_file, 'a') as f:
-                            f.write(f"{checksum}:{support}:{res.task.file_path}\n")
+                            with open(self.resume_file, 'a') as f:
+                                f.write(f"{checksum}:{support}:{res.task.file_path}\n")
 
-                if not res.success:
-                    self.logger.fatal("Task writer failed")
-                    self.fatal_error = True
-                    return
-    
-                if res.task.flags & generic.TaskFlag.RELEASE_MEM and res.task.shared_memory:
-                    self.logger.debug(f"Releasing memory {res.task.shared_memory}")
-                    self.shm_segments.appendleft(res.task.shared_memory)
-                with shm_cond:
-                    shm_cond.notify()
-                self.processed_items += 1
+                    if not res.success:
+                        self.logger.fatal("Task writer failed")
+                        self.fatal_error = True
+                        return
 
-            except Empty:
-                continue
+                    if res.task.flags & generic.TaskFlag.RELEASE_MEM and res.task.shared_memory:
+                        self.logger.debug(f"Releasing memory {res.task.shared_memory}")
+                        self.shm_segments.appendleft(res.task.shared_memory)
+                    with shm_cond:
+                        shm_cond.notify()
+                    self.processed_items += 1
+
+                except Empty:
+                    continue
+        except Exception:
+            self.logger.exception("Writer results collector failed")
+            self.fatal_error = True
+            return
 
         self.logger.debug("Writer results collector exiting...")
     
