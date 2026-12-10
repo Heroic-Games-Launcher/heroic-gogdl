@@ -178,6 +178,9 @@ class CloudStorageManager:
             self.logger.warning(
                 "Files in conflict force downloading or uploading of files"
             )
+            # A conflict did not sync either side; keep both changes eligible for retry.
+            print(self.arguments.timestamp)
+            return
         elif action == SyncAction.NONE:
             self.logger.info("Nothing to do")
 
