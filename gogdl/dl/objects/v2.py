@@ -181,8 +181,8 @@ class FilePatchDiff:
     def __init__(self, data):
         self.md5_source = data['md5_source']
         self.md5_target = data['md5_target']
-        self.source = data['path_source'].replace('\\', '/')
-        self.target = data['path_target'].replace('\\', '/')
+        self.source = data['path_source'].replace(constants.NON_NATIVE_SEP, os.sep).lstrip(os.sep)
+        self.target = data['path_target'].replace(constants.NON_NATIVE_SEP, os.sep).lstrip(os.sep)
         self.md5 = data['md5']
         self.chunks = data['chunks']
 
@@ -210,6 +210,11 @@ class ManifestDiff(generic.BaseDiff):
         for file in old_manifest.files:
             old_files.update({file.path.lower(): file})
 
+        patch_files = {}
+        if patch:
+            for p_file in patch.files:
+                patch_files[(p_file.source.lower(), p_file.target.lower())] = p_file
+
         for old_file in old_files.values():
             if not new_files.get(old_file.path.lower()):
                 comparison.deleted.append(old_file)
@@ -230,18 +235,17 @@ class ManifestDiff(generic.BaseDiff):
                         comparison.changed.append(new_file)
                     continue
 
-                patch_file = None
-                if patch and len(old_file.chunks):
-                    for p_file in patch.files:
+                if patch_files and len(old_file.chunks) and len(new_file.chunks):
+                    patch_file = patch_files.get((old_file.path.lower(), new_file.path.lower()))
+                    if patch_file:
                         old_final_sum = old_file.md5 or old_file.chunks[0]["md5"]
-                        if p_file.md5_source == old_final_sum:
-                            patch_file = p_file
+                        new_final_sum = new_file.md5 or new_file.chunks[0]["md5"]
+                        target_matches = not patch_file.md5_target or patch_file.md5_target == new_final_sum
+                        if patch_file.md5_source == old_final_sum and target_matches:
                             patch_file.old_file = old_file
-                            patch_file.new_file = new_file 
-
-                if patch_file:
-                    comparison.changed.append(patch_file)
-                    continue
+                            patch_file.new_file = new_file
+                            comparison.changed.append(patch_file)
+                            continue
 
                 if len(new_file.chunks) == 1 and len(old_file.chunks) == 1:
                     if new_file.chunks[0]["md5"] != old_file.chunks[0]["md5"]:
