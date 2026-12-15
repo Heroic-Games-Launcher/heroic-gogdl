@@ -105,6 +105,7 @@ static PyObject *patch(PyObject *self, PyObject *args) {
   xd3_stream stream;
   xd3_config config;
   xd3_source src;
+  int stream_initialized = 0;
   uint8_t *input_buffer = NULL;
   struct cache *block_cache = NULL;
   struct cache_nav block_cache_nav;
@@ -172,6 +173,7 @@ static PyObject *patch(PyObject *self, PyObject *args) {
 
   config.winsize = XD3_DEFAULT_WINSIZE;
   xd3_config_stream(&stream, &config);
+  stream_initialized = 1;
 
   src.blksize = BLOCK_SIZE;
   src.curblk = block_cache[0].blk;
@@ -258,7 +260,9 @@ static PyObject *patch(PyObject *self, PyObject *args) {
   }
 
 cleanup:
-  Py_END_ALLOW_THREADS xd3_free_stream(&stream);
+  Py_END_ALLOW_THREADS
+  if (stream_initialized)
+    xd3_free_stream(&stream);
   if (block_cache) {
     if (block_cache[0].blk) free(block_cache[0].blk);
     free(block_cache);
