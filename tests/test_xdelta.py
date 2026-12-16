@@ -8,6 +8,20 @@ import pytest
 FIXTURES = Path(__file__).with_name('fixtures')
 
 
+@pytest.mark.parametrize('missing', ['source', 'patch', 'target'])
+def test_failed_file_open_raises_oserror(tmp_path, missing):
+    paths = {
+        'source': FIXTURES / 'source.bin',
+        'patch': FIXTURES / 'delta.bin',
+        'target': tmp_path / 'output.bin',
+    }
+    paths[missing] = tmp_path / 'missing' / 'file.bin'
+    with pytest.raises(OSError):
+        gogdl_xdelta3.patch(
+            str(paths['source']), str(paths['patch']), str(paths['target']), queue.Queue()
+        )
+
+
 def test_truncated_source_raises_runtime_error(tmp_path):
     with pytest.raises(RuntimeError, match='source file too short'):
         gogdl_xdelta3.patch(
